@@ -32,11 +32,16 @@ The calculation uses the runtime's IANA/ICU timezone rules and handles daylight-
 
 The service has no upstream API or model cost. A fifteen-minute Base monitor attributes only confirmed external 1,000-atomic-unit EIP-3009 USDC transfers to product revenue; ordinary transfers, other amounts, duplicate transactions, and the guarded discovery self-seed are excluded.
 
+The A2A agent card at `/.well-known/agent-card.json` advertises Schedule Fit through a JSON-RPC transport. Its legacy `/.well-known/agent.json` alias serves the same card, and free `POST /a2a` implements the `message/send` discovery flow.
+
 ## Free discovery
 
 - `/`
 - `/health`
 - `/openapi.json`
+- `/.well-known/agent-card.json`
+- `/.well-known/agent.json`
+- `/a2a`
 - `/.well-known/x402`
 - `/llms.txt`
 
