@@ -10,7 +10,7 @@ const NETWORK = process.env.X402_NETWORK ?? "eip155:8453";
 const FACILITATOR_URL = process.env.X402_FACILITATOR_URL ?? "https://facilitator.payai.network";
 const PRICE = process.env.X402_PRICE ?? "$0.001";
 const PUBLIC_SOURCE = "https://github.com/ArgonautWorks/schedule-fit-api";
-const SERVICE_VERSION = "0.1.0";
+const SERVICE_VERSION = "0.1.1";
 const SERVICE_DESCRIPTION = "DST-aware overlap calculation for shared business hours across 2 to 8 IANA time zones.";
 
 if (!/^0x[a-fA-F0-9]{40}$/.test(PAY_TO)) throw new Error("PAY_TO must be an EVM address");
@@ -50,9 +50,42 @@ const discovery = declareDiscoveryExtension({
   },
 });
 
+const postDiscovery = declareDiscoveryExtension({
+  input: {
+    zones: "America/New_York,Europe/Berlin",
+    date: "2026-08-04",
+    work_start: "09:00",
+    work_end: "17:00",
+    duration_minutes: 30,
+  },
+  inputSchema: {
+    properties: {
+      zones: { type: "string", description: "Two to eight comma-separated IANA time zones." },
+      date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+      work_start: { type: "string", pattern: "^\\d{2}:\\d{2}$", default: "09:00" },
+      work_end: { type: "string", pattern: "^\\d{2}:\\d{2}$", default: "17:00" },
+      duration_minutes: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
+    },
+    required: ["zones", "date"],
+  },
+  bodyType: "json",
+  output: {
+    example: {
+      feasible: true,
+      available_minutes: 120,
+      non_overlapping_slot_count: 4,
+      overlap: {
+        start_utc: "2026-08-04T13:00:00.000Z",
+        end_utc: "2026-08-04T15:00:00.000Z",
+      },
+    },
+  },
+});
+
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
+app.use(express.json({ limit: "8kb" }));
 
 app.use((request, response, next) => {
   if (request.method !== "GET" || request.path !== "/api/v1/overlap") return next();
@@ -64,22 +97,26 @@ app.use((request, response, next) => {
   }
 });
 
-app.use(paymentMiddleware({
-  "GET /api/v1/overlap": {
+const paidOverlapResource = {
     accepts: [{ scheme: "exact", price: PRICE, network: NETWORK, payTo: PAY_TO }],
     description: "Find a DST-aware meeting window inside shared local business hours for 2 to 8 IANA time zones.",
     mimeType: "application/json",
     serviceName: "ArgonautWorks Schedule Fit",
     tags: ["scheduling", "timezones", "business-hours", "agent-tools"],
     extensions: discovery,
-  },
+};
+const paidOverlapPostResource = { ...paidOverlapResource, extensions: postDiscovery };
+
+app.use(paymentMiddleware({
+  "GET /api/v1/overlap": paidOverlapResource,
+  "POST /api/v1/overlap": paidOverlapPostResource,
 }, resourceServer));
 
 app.get("/", (_request, response) => {
   response.json({
     service: "ArgonautWorks Schedule Fit API",
     purpose: SERVICE_DESCRIPTION,
-    endpoint: "GET /api/v1/overlap?zones=America/New_York,Europe/Berlin&date=2026-08-04",
+    endpoint: "GET with query parameters or POST a JSON body to /api/v1/overlap",
     price: PRICE,
     settlement: { protocol: "x402", network: NETWORK, asset: "USDC" },
     health: "/health",
@@ -152,6 +189,39 @@ app.get("/openapi.json", (request, response) => {
             402: { description: "x402 Base-USDC payment challenge" },
           },
         },
+        post: {
+          operationId: "calculateBusinessHoursOverlapFromJson",
+          summary: "Find a shared DST-aware business-hours window",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["zones", "date"],
+                  additionalProperties: false,
+                  properties: {
+                    zones: { type: "string", description: "Two to eight comma-separated IANA time zones." },
+                    date: { type: "string", format: "date" },
+                    work_start: { type: "string", default: "09:00" },
+                    work_end: { type: "string", default: "17:00" },
+                    duration_minutes: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
+                  },
+                },
+                example: { zones: "America/New_York,Europe/Berlin", date: "2026-08-04", duration_minutes: 30 },
+              },
+            },
+          },
+          "x-payment-info": {
+            price: { mode: "fixed", currency: "USD", amount: "0.001" },
+            protocols: [{ x402: {} }],
+          },
+          responses: {
+            200: { description: "Overlap calculation" },
+            400: { description: "Invalid date, time, duration, or IANA zone" },
+            402: { description: "x402 Base-USDC payment challenge" },
+          },
+        },
       },
     },
   });
@@ -164,14 +234,24 @@ app.get("/.well-known/x402", (request, response) => {
     serviceName: "ArgonautWorks Schedule Fit",
     description: SERVICE_DESCRIPTION,
     source: PUBLIC_SOURCE,
-    resources: [{
-      resource: `${origin}/api/v1/overlap`,
-      method: "GET",
-      price: PRICE,
-      network: NETWORK,
-      asset: "USDC",
-      input: { queryParams: { zones: "America/New_York,Europe/Berlin", date: "2026-08-04" } },
-    }],
+    resources: [
+      {
+        resource: `${origin}/api/v1/overlap`,
+        method: "GET",
+        price: PRICE,
+        network: NETWORK,
+        asset: "USDC",
+        input: { queryParams: { zones: "America/New_York,Europe/Berlin", date: "2026-08-04" } },
+      },
+      {
+        resource: `${origin}/api/v1/overlap`,
+        method: "POST",
+        price: PRICE,
+        network: NETWORK,
+        asset: "USDC",
+        input: { body: { zones: "America/New_York,Europe/Berlin", date: "2026-08-04" } },
+      },
+    ],
   });
 });
 
@@ -182,6 +262,7 @@ app.get("/llms.txt", (_request, response) => {
     SERVICE_DESCRIPTION,
     "",
     "Paid endpoint: GET /api/v1/overlap?zones=America/New_York,Europe/Berlin&date=2026-08-04",
+    "Marketplace-compatible endpoint: POST /api/v1/overlap with the same fields as JSON",
     `Price: ${PRICE} USDC on Base via x402 v2`,
     "OpenAPI: /openapi.json",
     "x402 manifest: /.well-known/x402",
@@ -200,9 +281,10 @@ app.get(["/favicon.ico", "/favicon.svg"], (_request, response) => {
   ].join(""));
 });
 
-app.get("/api/v1/overlap", (request, response) => {
+app.all("/api/v1/overlap", (request, response) => {
   try {
-    response.json(calculateOverlap(request.scheduleFitInput));
+    const input = request.method === "POST" ? parseOverlapQuery(request.body) : request.scheduleFitInput;
+    response.json(calculateOverlap(input));
   } catch (error) {
     response.status(400).json({ error: error.message });
   }

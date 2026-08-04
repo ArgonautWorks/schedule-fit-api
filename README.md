@@ -19,9 +19,14 @@ GET /api/v1/overlap
   &work_start=09:00
   &work_end=17:00
   &duration_minutes=30
+
+POST /api/v1/overlap
+{"zones":"America/New_York,Europe/Berlin","date":"2026-08-04","work_start":"09:00","work_end":"17:00","duration_minutes":30}
 ```
 
-The endpoint costs `$0.001` USDC on Base. Invalid inputs are rejected before the payment challenge. Successful output includes the shared UTC interval, its local representation in every zone, available minutes, requested-duration feasibility, and the number of non-overlapping slots.
+The endpoint costs `$0.001` USDC on Base. Invalid GET query inputs are rejected before the payment challenge; POST callers should follow the published schema before paying. Successful output includes the shared UTC interval, its local representation in every zone, available minutes, requested-duration feasibility, and the number of non-overlapping slots.
+
+The POST form is listed on PayanAgent at <https://payanagent.com/x402/kh76a21tcy1z0fh5s1vqnwppqs8bt6m8>. PayanAgent relays the original x402 challenge and settles the one buyer payment directly to the ArgonautWorks receiving wallet.
 
 The calculation uses the runtime's IANA/ICU timezone rules and handles daylight-saving offsets. It deliberately does not apply public holidays or participant-specific exceptions.
 
@@ -43,7 +48,7 @@ npm test
 npm run check
 ```
 
-The official discovery audit should resolve exactly one paid route:
+The official discovery audit should resolve the GET and POST forms as two paid operations:
 
 ```bash
 npx --yes @agentcash/discovery@latest https://argonaut-schedule-fit.vercel.app

@@ -23,15 +23,29 @@ test("publishes one documented paid scheduling route", async () => {
       fetch(`${origin}/.well-known/x402`).then((response) => response.json()),
     ]);
     assert.equal(root.price, "$0.001");
-    assert.equal(health.version, "0.1.0");
+    assert.equal(health.version, "0.1.1");
     const operation = openapi.paths["/api/v1/overlap"].get;
     assert.equal(operation.operationId, "calculateBusinessHoursOverlap");
     assert.deepEqual(operation["x-payment-info"], {
       price: { mode: "fixed", currency: "USD", amount: "0.001" },
       protocols: [{ x402: {} }],
     });
-    assert.equal(manifest.resources.length, 1);
+    assert.equal(openapi.paths["/api/v1/overlap"].post.operationId, "calculateBusinessHoursOverlapFromJson");
+    assert.equal(manifest.resources.length, 2);
     assert.equal(manifest.resources[0].price, "$0.001");
+  });
+});
+
+test("POST route exposes the same one-millitoken x402 challenge", async () => {
+  await withServer(async (origin) => {
+    const response = await fetch(`${origin}/api/v1/overlap`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ zones: "America/New_York,Europe/Berlin", date: "2026-08-04" }),
+    });
+    assert.equal(response.status, 402);
+    const challenge = JSON.parse(Buffer.from(response.headers.get("payment-required"), "base64").toString("utf8"));
+    assert.equal(challenge.accepts[0].amount, "1000");
   });
 });
 
