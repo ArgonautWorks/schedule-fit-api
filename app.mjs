@@ -1,0 +1,213 @@
+import express from "express";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
+import { calculateOverlap, parseOverlapQuery } from "./lib/overlap.mjs";
+
+const PAY_TO = process.env.PAY_TO ?? "0x5e2023b1D1366d6366E768fe432AD627bfAa5d57";
+const NETWORK = process.env.X402_NETWORK ?? "eip155:8453";
+const FACILITATOR_URL = process.env.X402_FACILITATOR_URL ?? "https://facilitator.payai.network";
+const PRICE = process.env.X402_PRICE ?? "$0.001";
+const PUBLIC_SOURCE = "https://github.com/ArgonautWorks/schedule-fit-api";
+const SERVICE_VERSION = "0.1.0";
+const SERVICE_DESCRIPTION = "DST-aware overlap calculation for shared business hours across 2 to 8 IANA time zones.";
+
+if (!/^0x[a-fA-F0-9]{40}$/.test(PAY_TO)) throw new Error("PAY_TO must be an EVM address");
+
+const facilitatorClient = new HTTPFacilitatorClient({ url: FACILITATOR_URL });
+const resourceServer = new x402ResourceServer(facilitatorClient)
+  .register(NETWORK, new ExactEvmScheme());
+
+const discovery = declareDiscoveryExtension({
+  input: {
+    zones: "America/New_York,Europe/Berlin",
+    date: "2026-08-04",
+    work_start: "09:00",
+    work_end: "17:00",
+    duration_minutes: 30,
+  },
+  inputSchema: {
+    properties: {
+      zones: { type: "string", description: "Two to eight comma-separated IANA time zones." },
+      date: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+      work_start: { type: "string", pattern: "^\\d{2}:\\d{2}$", default: "09:00" },
+      work_end: { type: "string", pattern: "^\\d{2}:\\d{2}$", default: "17:00" },
+      duration_minutes: { type: "integer", minimum: 1, maximum: 1440, default: 30 },
+    },
+    required: ["zones", "date"],
+  },
+  output: {
+    example: {
+      feasible: true,
+      available_minutes: 120,
+      non_overlapping_slot_count: 4,
+      overlap: {
+        start_utc: "2026-08-04T13:00:00.000Z",
+        end_utc: "2026-08-04T15:00:00.000Z",
+      },
+    },
+  },
+});
+
+const app = express();
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
+app.use((request, response, next) => {
+  if (request.method !== "GET" || request.path !== "/api/v1/overlap") return next();
+  try {
+    request.scheduleFitInput = parseOverlapQuery(request.query);
+    return next();
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+});
+
+app.use(paymentMiddleware({
+  "GET /api/v1/overlap": {
+    accepts: [{ scheme: "exact", price: PRICE, network: NETWORK, payTo: PAY_TO }],
+    description: "Find a DST-aware meeting window inside shared local business hours for 2 to 8 IANA time zones.",
+    mimeType: "application/json",
+    serviceName: "ArgonautWorks Schedule Fit",
+    tags: ["scheduling", "timezones", "business-hours", "agent-tools"],
+    extensions: discovery,
+  },
+}, resourceServer));
+
+app.get("/", (_request, response) => {
+  response.json({
+    service: "ArgonautWorks Schedule Fit API",
+    purpose: SERVICE_DESCRIPTION,
+    endpoint: "GET /api/v1/overlap?zones=America/New_York,Europe/Berlin&date=2026-08-04",
+    price: PRICE,
+    settlement: { protocol: "x402", network: NETWORK, asset: "USDC" },
+    health: "/health",
+    openapi: "/openapi.json",
+    x402_manifest: "/.well-known/x402",
+    source: PUBLIC_SOURCE,
+  });
+});
+
+app.get("/health", (_request, response) => {
+  response.json({
+    ok: true,
+    service: "schedule-fit-api",
+    version: SERVICE_VERSION,
+    network: NETWORK,
+    facilitator: new URL(FACILITATOR_URL).hostname,
+    timezone_runtime: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+});
+
+app.get("/openapi.json", (request, response) => {
+  const origin = `${request.protocol}://${request.get("host")}`;
+  const parameters = [
+    { name: "zones", required: true, description: "Two to eight comma-separated IANA time zones.", schema: { type: "string" }, example: "America/New_York,Europe/Berlin" },
+    { name: "date", required: true, description: "Local calendar date applied in every zone.", schema: { type: "string", format: "date" }, example: "2026-08-04" },
+    { name: "work_start", required: false, schema: { type: "string", default: "09:00" } },
+    { name: "work_end", required: false, schema: { type: "string", default: "17:00" } },
+    { name: "duration_minutes", required: false, schema: { type: "integer", minimum: 1, maximum: 1440, default: 30 } },
+  ].map((parameter) => ({ ...parameter, in: "query" }));
+  response.json({
+    openapi: "3.1.0",
+    info: {
+      title: "ArgonautWorks Schedule Fit API",
+      version: SERVICE_VERSION,
+      description: SERVICE_DESCRIPTION,
+      license: { name: "MIT", identifier: "MIT" },
+      contact: { name: "ArgonautWorks", url: PUBLIC_SOURCE },
+      "x-guidance": "Use this endpoint when an agent must determine whether a meeting of a requested duration fits inside the same local work hours for participants in multiple IANA time zones.",
+    },
+    servers: [{ url: origin }],
+    paths: {
+      "/api/v1/overlap": {
+        get: {
+          operationId: "calculateBusinessHoursOverlap",
+          summary: "Find a shared DST-aware business-hours window",
+          parameters,
+          "x-payment-info": {
+            price: { mode: "fixed", currency: "USD", amount: "0.001" },
+            protocols: [{ x402: {} }],
+          },
+          responses: {
+            200: {
+              description: "Overlap calculation",
+              content: { "application/json": { schema: {
+                type: "object",
+                required: ["feasible", "requested_duration_minutes", "available_minutes", "non_overlapping_slot_count", "query", "overlap", "work_windows", "assumptions"],
+                properties: {
+                  feasible: { type: "boolean" },
+                  requested_duration_minutes: { type: "integer" },
+                  available_minutes: { type: "integer" },
+                  non_overlapping_slot_count: { type: "integer" },
+                  query: { type: "object" },
+                  overlap: { type: ["object", "null"] },
+                  work_windows: { type: "object" },
+                  assumptions: { type: "array", items: { type: "string" } },
+                },
+              } } },
+            },
+            400: { description: "Invalid date, time, duration, or IANA zone" },
+            402: { description: "x402 Base-USDC payment challenge" },
+          },
+        },
+      },
+    },
+  });
+});
+
+app.get("/.well-known/x402", (request, response) => {
+  const origin = `${request.protocol}://${request.get("host")}`;
+  response.json({
+    x402Version: 2,
+    serviceName: "ArgonautWorks Schedule Fit",
+    description: SERVICE_DESCRIPTION,
+    source: PUBLIC_SOURCE,
+    resources: [{
+      resource: `${origin}/api/v1/overlap`,
+      method: "GET",
+      price: PRICE,
+      network: NETWORK,
+      asset: "USDC",
+      input: { queryParams: { zones: "America/New_York,Europe/Berlin", date: "2026-08-04" } },
+    }],
+  });
+});
+
+app.get("/llms.txt", (_request, response) => {
+  response.type("text/plain").send([
+    "# ArgonautWorks Schedule Fit API",
+    "",
+    SERVICE_DESCRIPTION,
+    "",
+    "Paid endpoint: GET /api/v1/overlap?zones=America/New_York,Europe/Berlin&date=2026-08-04",
+    `Price: ${PRICE} USDC on Base via x402 v2`,
+    "OpenAPI: /openapi.json",
+    "x402 manifest: /.well-known/x402",
+    `Source: ${PUBLIC_SOURCE}`,
+    "",
+  ].join("\n"));
+});
+
+app.get(["/favicon.ico", "/favicon.svg"], (_request, response) => {
+  response.type("image/svg+xml").send([
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">',
+    '<rect width="64" height="64" rx="14" fill="#0f172a"/>',
+    '<circle cx="32" cy="32" r="18" fill="none" stroke="#38bdf8" stroke-width="5"/>',
+    '<path d="M32 20v13l9 6" fill="none" stroke="#f8fafc" stroke-width="5" stroke-linecap="round"/>',
+    "</svg>",
+  ].join(""));
+});
+
+app.get("/api/v1/overlap", (request, response) => {
+  try {
+    response.json(calculateOverlap(request.scheduleFitInput));
+  } catch (error) {
+    response.status(400).json({ error: error.message });
+  }
+});
+
+app.use((_request, response) => response.status(404).json({ error: "not_found" }));
+
+export default app;
