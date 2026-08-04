@@ -1,0 +1,4 @@
+interface:
+  display_name: "Schedule Fit"
+  short_description: "Find shared business hours across time zones"
+  default_prompt: "Use $schedule-fit to find a meeting window across these participant time zones."
