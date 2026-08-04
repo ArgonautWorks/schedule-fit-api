@@ -4,6 +4,12 @@ A deterministic x402 API that finds a shared meeting window inside the same loca
 
 Production: <https://argonaut-schedule-fit.vercel.app>
 
+Install the buyer workflow in supported coding agents:
+
+```bash
+npx skills add ArgonautWorks/schedule-fit-api --skill schedule-fit
+```
+
 ## Paid route
 
 ```text
