@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
@@ -10,7 +11,7 @@ const NETWORK = process.env.X402_NETWORK ?? "eip155:8453";
 const FACILITATOR_URL = process.env.X402_FACILITATOR_URL ?? "https://facilitator.payai.network";
 const PRICE = process.env.X402_PRICE ?? "$0.001";
 const PUBLIC_SOURCE = "https://github.com/ArgonautWorks/schedule-fit-api";
-const SERVICE_VERSION = "0.1.1";
+const SERVICE_VERSION = "0.2.0";
 const SERVICE_DESCRIPTION = "DST-aware overlap calculation for shared business hours across 2 to 8 IANA time zones.";
 
 if (!/^0x[a-fA-F0-9]{40}$/.test(PAY_TO)) throw new Error("PAY_TO must be an EVM address");
@@ -121,6 +122,8 @@ app.get("/", (_request, response) => {
     settlement: { protocol: "x402", network: NETWORK, asset: "USDC" },
     health: "/health",
     openapi: "/openapi.json",
+    agent_card: "/.well-known/agent-card.json",
+    a2a: "/a2a",
     x402_manifest: "/.well-known/x402",
     source: PUBLIC_SOURCE,
   });
@@ -134,6 +137,92 @@ app.get("/health", (_request, response) => {
     network: NETWORK,
     facilitator: new URL(FACILITATOR_URL).hostname,
     timezone_runtime: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+});
+
+app.get(["/.well-known/agent.json", "/.well-known/agent-card.json"], (request, response) => {
+  const origin = `${request.protocol}://${request.get("host")}`;
+  const a2aUrl = `${origin}/a2a`;
+  response.json({
+    protocolVersion: "0.3",
+    name: "ArgonautWorks Schedule Fit",
+    description: "Find DST-aware meeting windows inside shared local business hours for two to eight IANA time zones.",
+    url: a2aUrl,
+    preferredTransport: "JSONRPC",
+    additionalInterfaces: [{ url: a2aUrl, transport: "JSONRPC" }],
+    version: SERVICE_VERSION,
+    provider: {
+      organization: "ArgonautWorks",
+      url: PUBLIC_SOURCE,
+    },
+    capabilities: {
+      streaming: false,
+      pushNotifications: false,
+      stateTransitionHistory: false,
+    },
+    documentationUrl: `${origin}/openapi.json`,
+    defaultInputModes: ["text/plain", "application/json"],
+    defaultOutputModes: ["text/plain", "application/json"],
+    skills: [{
+      id: "schedule-fit",
+      name: "Find Meeting Overlap",
+      description: "Find a DST-aware meeting window inside the same local business hours across two to eight IANA time zones.",
+      tags: ["scheduling", "time-zones", "business-hours", "x402"],
+      examples: ["Where do New York and Berlin business hours overlap on 2026-08-04?"],
+    }],
+  });
+});
+
+app.post("/a2a", (request, response) => {
+  const body = request.body;
+  const requestId = body?.id ?? null;
+
+  if (!body || body.jsonrpc !== "2.0" || !["message/send", "SendMessage"].includes(body.method)) {
+    response.status(200).json({
+      jsonrpc: "2.0",
+      id: requestId,
+      error: {
+        code: body?.method ? -32601 : -32600,
+        message: body?.method ? "Method not found" : "Invalid Request",
+      },
+    });
+    return;
+  }
+
+  const origin = `${request.protocol}://${request.get("host")}`;
+  const incoming = body.params?.message;
+  const contextId = incoming?.contextId ?? randomUUID();
+  const taskId = incoming?.taskId ?? randomUUID();
+  const history = incoming && typeof incoming === "object"
+    ? [{ ...incoming, kind: "message", contextId, taskId }]
+    : [];
+
+  response.json({
+    jsonrpc: "2.0",
+    id: requestId,
+    result: {
+      contextId,
+      history,
+      id: taskId,
+      kind: "task",
+      status: {
+        state: "completed",
+        timestamp: new Date().toISOString(),
+        message: {
+          kind: "message",
+          messageId: randomUUID(),
+          role: "agent",
+          parts: [{
+            kind: "text",
+            text: [
+              "ArgonautWorks Schedule Fit finds DST-aware meeting overlap inside shared local business hours.",
+              `Call ${origin}/api/v1/overlap with two to eight IANA time zones, a date, work hours, and meeting duration.`,
+              `Read ${origin}/openapi.json and ${origin}/.well-known/x402 for exact inputs and the 0.001 USDC Base x402 price.`,
+            ].join(" "),
+          }],
+        },
+      },
+    },
   });
 });
 
@@ -266,6 +355,8 @@ app.get("/llms.txt", (_request, response) => {
     `Price: ${PRICE} USDC on Base via x402 v2`,
     "OpenAPI: /openapi.json",
     "x402 manifest: /.well-known/x402",
+    "A2A agent card: /.well-known/agent-card.json (legacy alias: /.well-known/agent.json)",
+    "A2A JSON-RPC endpoint: POST /a2a",
     `Source: ${PUBLIC_SOURCE}`,
     "",
   ].join("\n"));
